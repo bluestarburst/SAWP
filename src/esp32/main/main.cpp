@@ -13,6 +13,8 @@
 #include <cstdio>
 #include <cstring>
 
+#include "driver/rmt_encoder.h"
+#include "driver/rmt_tx.h"
 #include "driver/usb_serial_jtag.h"
 #include "driver/usb_serial_jtag_vfs.h"
 #include "esp_log.h"
@@ -29,6 +31,16 @@
 
 static constexpr const char *DEVICE_NAME = "SAWP-chat";
 static constexpr size_t MAX_LINE = 200;
+static constexpr gpio_num_t STATUS_LED_GPIO = GPIO_NUM_8;
+static constexpr uint32_t STATUS_LED_RESOLUTION_HZ = 10000000;
+static constexpr uint32_t STATUS_LED_HALF_PERIOD_MS = 1500;
+
+static rmt_channel_handle_t status_led_channel;
+static rmt_encoder_handle_t status_led_encoder;
+static const rmt_transmit_config_t status_led_tx_config = {
+    .loop_count = 0,
+    .flags = {.eot_level = 0, .queue_nonblocking = 0},
+};
 
 // Random 128-bit UUIDs identifying our chat service and its message characteristic.
 static const ble_uuid128_t CHAT_SVC_UUID =
@@ -57,6 +69,38 @@ static void start_advertising_and_scanning();
 
 // ---------------------------------------------------------------------------
 // Console helpers
+
+static void init_status_led()
+{
+    rmt_tx_channel_config_t channel_config = {
+        .gpio_num = STATUS_LED_GPIO,
+        .clk_src = RMT_CLK_SRC_DEFAULT,
+        .resolution_hz = STATUS_LED_RESOLUTION_HZ,
+        .mem_block_symbols = 64,
+        .trans_queue_depth = 1,
+        .intr_priority = 0,
+        .flags = {.invert_out = 0, .with_dma = 0, .allow_pd = 0, .init_level = 0},
+    };
+    ESP_ERROR_CHECK(rmt_new_tx_channel(&channel_config, &status_led_channel));
+
+    rmt_bytes_encoder_config_t encoder_config = {
+        .bit0 = {.duration0 = 3, .level0 = 1, .duration1 = 9, .level1 = 0},
+        .bit1 = {.duration0 = 9, .level0 = 1, .duration1 = 3, .level1 = 0},
+        .flags = {.msb_first = 1},
+    };
+    ESP_ERROR_CHECK(rmt_new_bytes_encoder(&encoder_config, &status_led_encoder));
+    ESP_ERROR_CHECK(rmt_enable(status_led_channel));
+}
+
+static void set_status_led(bool on)
+{
+    // The onboard WS2812 expects GRB byte order.
+    const uint8_t red = on ? 0x20 : 0;
+    const uint8_t pixel[] = {0, red, 0};
+    ESP_ERROR_CHECK(rmt_transmit(status_led_channel, status_led_encoder, pixel,
+                                 sizeof(pixel), &status_led_tx_config));
+    ESP_ERROR_CHECK(rmt_tx_wait_all_done(status_led_channel, -1));
+}
 
 static void redraw_prompt_locked()
 {
@@ -358,6 +402,9 @@ extern "C" void app_main(void)
     ESP_ERROR_CHECK(usb_serial_jtag_driver_install(&usb_cfg));
     usb_serial_jtag_vfs_use_driver();
 
+    init_status_led();
+    set_status_led(false);
+
     // Keep the stack's own logging quiet so it doesn't clutter the chat.
     esp_log_level_set("NimBLE", ESP_LOG_WARN);
 
@@ -376,9 +423,20 @@ extern "C" void app_main(void)
 
     // Input loop: read keystrokes, echo them, send the line on Enter.
     bool last_was_cr = false;
+    bool status_led_on = false;
+    const TickType_t led_half_period = pdMS_TO_TICKS(STATUS_LED_HALF_PERIOD_MS);
+    TickType_t last_led_toggle = xTaskGetTickCount();
     while (true) {
+        TickType_t elapsed = xTaskGetTickCount() - last_led_toggle;
+        if (elapsed >= led_half_period) {
+            status_led_on = !status_led_on;
+            set_status_led(status_led_on);
+            last_led_toggle = xTaskGetTickCount();
+            elapsed = 0;
+        }
+
         char c;
-        if (usb_serial_jtag_read_bytes(&c, 1, portMAX_DELAY) != 1) {
+        if (usb_serial_jtag_read_bytes(&c, 1, led_half_period - elapsed) != 1) {
             continue;
         }
 

@@ -1,0 +1,46 @@
+menu "Bees bench"
+
+    config BEES_NODE_ID
+        int "Board role (0 root, 1 relay, 2 end node)"
+        range 0 2
+        default 0
+
+    config BEES_MODE
+        int "Mode (0 clock drift, 1 always-on RX, 2 full window, 3 early-stop)"
+        range 0 3
+        default 2
+
+    config BEES_ROUNDS
+        int "Number of 10-second measured rounds"
+        range 1 360
+        default 60
+
+    config BEES_SYNC_SECONDS
+        int "Sync interval in seconds (10 or 60)"
+        range 10 60
+        default 60
+
+    config BEES_GUARD_US
+        int "Total symmetric guard time per receive slot, in microseconds"
+        range 2000 240000
+        default 80000
+
+    config BEES_LINK_MIDPOINT_US
+        int "Estimated send-call to receive-callback delay, in microseconds"
+        range 2000 10000
+        default 2800
+
+    config BEES_PAD_RX
+        bool "Pad power modes to three receive slots with idle listening"
+        default y
+
+    config BEES_GROUP_TRAFFIC
+        bool "Include a three-node membership exchange every ten minutes"
+        default y
+
+    config BEES_RGB_GPIO
+        int "Addressable RGB data pin (-1 to leave unchanged)"
+        range -1 30
+        default 8
+
+endmenu
